@@ -79,7 +79,7 @@ zim-clean:
 
 # Run Python version with debug logging
 zim-run:
-	@$(VENV_PYTHON) import_notable.py --notable-dir "$(NOTABLE_NOTES_DIR)" --zim-dir "$(ZIM_NOTEBOOK_DIR)" --log-file $(LOG_FILE) --log-level DEBUG
+	@time $(VENV_PYTHON) import_notable.py --notable-dir "$(NOTABLE_NOTES_DIR)" --zim-dir "$(ZIM_NOTEBOOK_DIR)" --log-file $(LOG_FILE) --log-level DEBUG
 
 # Run Python version in dry-run mode
 zim-run-dry:
@@ -87,7 +87,7 @@ zim-run-dry:
 
 # Run Rust version with debug logging
 zim-run-rust: rust-build
-	@$(RUST_BINARY) --notable-dir "$(NOTABLE_NOTES_DIR)" --zim-dir "$(ZIM_NOTEBOOK_DIR)" --log-file $(LOG_FILE) --log-level DEBUG
+	@time $(RUST_BINARY) --notable-dir "$(NOTABLE_NOTES_DIR)" --zim-dir "$(ZIM_NOTEBOOK_DIR)" --log-file $(LOG_FILE) --log-level DEBUG
 
 # Run Rust version in dry-run mode
 zim-run-rust-dry: rust-build

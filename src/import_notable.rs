@@ -1,28 +1,14 @@
 use chrono::{DateTime, Local, Utc, TimeZone};
 use clap::{Arg, Command};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::LazyLock;
 use tempfile::TempDir;
 use unicode_normalization::UnicodeNormalization;
-
-// Constants and static regexes for performance
-static YAML_FRONT_MATTER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^---\n(.*?)\n---\n(.*)$").unwrap()
-});
-
-static SECTION_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^=====\s*(.+?)\s*=====\s*\n").unwrap()
-});
-
-static HEADING_DUPLICATE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^======\s*(.+?)\s*======\s*\n").unwrap()
-});
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ImportStatus {
@@ -113,14 +99,15 @@ fn utc_to_local(utc_dt: DateTime<Utc>) -> DateTime<Local> {
 
 fn slugify(s: &str, dest_dir: &Path, used_slugs: &mut HashSet<String>) -> String {
     let mut base_slug = s.to_lowercase();
-    base_slug = regex::Regex::new(r"[^\w\s-]")
-        .unwrap()
-        .replace_all(&base_slug, "")
-        .to_string();
-    base_slug = regex::Regex::new(r"\s+")
-        .unwrap()
-        .replace_all(&base_slug, "_")
-        .to_string();
+    
+    // Replace non-word characters (except spaces and hyphens)
+    let non_word_re = Regex::new(r"[^\w\s-]").unwrap();
+    base_slug = non_word_re.replace_all(&base_slug, "").to_string();
+    
+    // Replace whitespace with underscores
+    let whitespace_re = Regex::new(r"\s+").unwrap();
+    base_slug = whitespace_re.replace_all(&base_slug, "_").to_string();
+    
     base_slug = base_slug.trim_matches(|c| c == '_' || c == '-').to_string();
     
     if base_slug.is_empty() {
@@ -149,25 +136,28 @@ fn ensure_dir(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn parse_yaml_front_matter(content: &str) -> Result<(String, NotableMetadata), Box<dyn std::error::Error>> {
-    if let Some(captures) = YAML_FRONT_MATTER_RE.captures(content) {
-        let yaml_content = captures.get(1).unwrap().as_str();
-        let body = captures.get(2).unwrap().as_str();
-        let metadata: NotableMetadata = serde_yaml::from_str(yaml_content)
-            .unwrap_or_else(|_| NotableMetadata {
-                title: None,
-                tags: None,
-                created: None,
-                modified: None,
-            });
-        Ok((body.to_string(), metadata))
-    } else {
-        Ok((content.to_string(), NotableMetadata {
-            title: None,
-            tags: None,
-            created: None,
-            modified: None,
-        }))
+    if content.starts_with("---") {
+        let parts: Vec<&str> = content.splitn(3, "---").collect();
+        if parts.len() >= 3 {
+            let yaml_content = parts[1].trim();
+            let body = parts[2].trim_start_matches('\n');
+            let metadata: NotableMetadata = serde_yaml::from_str(yaml_content)
+                .unwrap_or_else(|_| NotableMetadata {
+                    title: None,
+                    tags: None,
+                    created: None,
+                    modified: None,
+                });
+            return Ok((body.to_string(), metadata));
+        }
     }
+    
+    Ok((content.to_string(), NotableMetadata {
+        title: None,
+        tags: None,
+        created: None,
+        modified: None,
+    }))
 }
 
 fn parse_timestamp(timestamp_str: &str) -> Option<DateTime<Utc>> {
@@ -371,8 +361,7 @@ fn append_journal_link(
     }
 
     // Check if section exists
-    if let Some(section_match) = SECTION_HEADER_RE.find(&content) {
-        let section_start = section_match.end();
+    if content.contains(&section_header) {
         let mut lines: Vec<&str> = content.lines().collect();
         
         // Find the line with the section header
@@ -422,7 +411,7 @@ fn create_tag_string_for_zim(tags: &[String]) -> String {
             tag = tag.trim().to_string();
 
             // Replace special characters with underscore
-            let special_chars_re = Regex::new(r"[\'\"\.\,\:\;\?\!\+\&\$\%\#\\\*]").unwrap();
+            let special_chars_re = Regex::new(r#"['"\.,;?!+&$%#\\*]"#).unwrap();
             tag = special_chars_re.replace_all(&tag, "_").to_string();
             tag = tag.replace(['-', ' ', '\''], "_");
             
@@ -450,20 +439,43 @@ fn remove_duplicate_heading(content: &str, title: &str, slug: &str) -> String {
     let title_clean = title.trim();
     let slug_clean = slug.replace('_', " ");
 
-    let pattern = format!(
-        r"^======\s*(?i:{}|{})\s*======\s*\n",
-        regex::escape(title_clean),
-        regex::escape(&slug_clean)
-    );
+    // Simple line-by-line approach to avoid regex escaping issues
+    let lines: Vec<&str> = content.lines().collect();
+    let mut result_lines = Vec::new();
+    let mut skip_next_empty = false;
 
-    if let Ok(re) = Regex::new(&pattern) {
-        re.replace(&content, "").trim().to_string()
-    } else {
-        content.trim().to_string()
+    for line in lines {
+        let trimmed = line.trim();
+        
+        // Check if this is a level 1 heading that matches our title or slug
+        if trimmed.starts_with("======") && trimmed.ends_with("======") {
+            let heading_text = trimmed
+                .strip_prefix("======")
+                .and_then(|s| s.strip_suffix("======"))
+                .map(|s| s.trim())
+                .unwrap_or("");
+            
+            if heading_text.eq_ignore_ascii_case(title_clean) || 
+               heading_text.eq_ignore_ascii_case(&slug_clean) {
+                skip_next_empty = true;
+                continue; // Skip this heading
+            }
+        }
+        
+        // Skip empty line after removed heading
+        if skip_next_empty && trimmed.is_empty() {
+            skip_next_empty = false;
+            continue;
+        }
+        
+        skip_next_empty = false;
+        result_lines.push(line);
     }
+
+    result_lines.join("\n").trim().to_string()
 }
 
-fn format_journal_link(date: DateTime<Utc>, link_type: &str, logger: &Logger) -> String {
+fn format_journal_link(date: DateTime<Utc>, link_type: &str, _logger: &Logger) -> String {
     let local_date = utc_to_local(date);
     let formatted_date = local_date.format("%Y:%m:%d");
     let journal_path = format!("Journal:{}", formatted_date);
@@ -567,7 +579,7 @@ fn import_md_file(
         .map(|s| s.as_str())
         .unwrap_or_else(|| md_file.file_stem().unwrap().to_str().unwrap());
     
-    let tags = metadata.tags.unwrap_or_default();
+    let tags = metadata.tags.clone().unwrap_or_default();
 
     // Extract dates
     let created_date = metadata.created
@@ -801,7 +813,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Sort files by creation date
     md_files.sort_by_key(|md_file| {
         let content = fs::read_to_string(md_file).unwrap_or_default();
-        let (_, metadata) = parse_yaml_front_matter(&content).unwrap_or_default();
+        let (_, metadata) = parse_yaml_front_matter(&content).unwrap_or((String::new(), NotableMetadata {
+            title: None,
+            tags: None,
+            created: None,
+            modified: None,
+        }));
         get_file_date(md_file, &metadata, "created", &logger)
     });
 
@@ -821,7 +838,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if dry_run {
             let content = fs::read_to_string(md_file).unwrap_or_default();
-            let (_, metadata) = parse_yaml_front_matter(&content).unwrap_or_default();
+            let (_, metadata) = parse_yaml_front_matter(&content).unwrap_or((String::new(), NotableMetadata {
+                title: None,
+                tags: None,
+                created: None,
+                modified: None,
+            }));
             let title = metadata.title
                 .as_ref()
                 .map(|s| s.as_str())
